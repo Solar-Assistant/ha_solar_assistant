@@ -1,0 +1,10 @@
+# Test dependencies. Install into a venv with:
+#   pip install -r requirements_test.txt
+# The plugin pins the matching Home Assistant version. Python 3.12 is the
+# verified local setup; 3.14 (see .tool-versions) uses the newer plugin line.
+# Python 3.13 is untested and intentionally left unpinned.
+pytest-homeassistant-custom-component==0.13.205; python_version == "3.12"
+pytest-homeassistant-custom-component==0.13.375; python_version >= "3.14"
+py-solar-assistant==0.4.0
+# HA's zeroconf component imports this; the test plugin does not pull it in.
+zeroconf==0.141.0

@@ -86,6 +86,16 @@ Use this if you have a SolarAssistant cloud account, or if the unit is not direc
 2. Choose **Cloud API key** and paste the key.
 3. Select which site to add.
 
+### Changing the host, port or password
+
+Local-password entries can be repointed or have their password updated without deleting the integration:
+
+1. Go to **Settings → Devices & Services → SolarAssistant**.
+2. Click **⋮ → Reconfigure** on the entry.
+3. Enter the new host (including a port if needed, e.g. `192.168.1.20:8080`) and, optionally, the new web password. Leave the password blank to keep the current one.
+
+Entities and their history are kept. Cloud entries cannot be reconfigured this way; their host and token refresh automatically.
+
 ## Entities
 
 Entity names and counts depend on your inverter model. A typical single-inverter setup includes:
@@ -118,6 +128,17 @@ pinned version in `manifest.json` once it is published to PyPI.
 To test an unreleased client against the integration on a running Home Assistant box, use [`scripts/release_local.sh`](scripts/release_local.sh),
 which builds [`py_solar_assistant`](https://github.com/Solar-Assistant/py_solar_assistant) from a sibling checkout and deploys it alongside
 the integration.
+
+### Tests
+
+The test suite uses `pytest` with [`pytest-homeassistant-custom-component`](https://github.com/MatthewFlamm/pytest-homeassistant-custom-component).
+The local setup is verified on Python 3.12; `requirements_test.txt` selects the matching plugin/Home Assistant version per interpreter:
+
+```shell
+python -m venv .venv
+.venv/bin/pip install -r requirements_test.txt
+.venv/bin/python -m pytest
+```
 
 ## Releasing
 

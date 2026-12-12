@@ -58,6 +58,13 @@ _SITE_SEARCH_FIELD = "search"
 _SITE_SEARCH_LIMIT = 50
 
 
+def _connect_error_key(msg: str) -> str:
+    """Map a ConnectError message to the matching config-flow error key."""
+    if "HTTP 401" in msg or "HTTP 403" in msg:
+        return "invalid_auth"
+    return "cannot_connect"
+
+
 class SolarAssistantConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
     MINOR_VERSION = 2
@@ -91,45 +98,33 @@ class SolarAssistantConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             host = user_input[CONF_HOST].strip().rstrip("/")
             password = user_input[CONF_PASSWORD]
-            try:
-                sock = await connect(Options(local_ip=host, password=password))
-                await sock.close()
-            except ConnectError as err:
-                _LOGGER.debug("Local connect failed: %s", err)
-                msg = str(err)
-                errors["base"] = (
-                    "invalid_auth" if ("401" in msg or "403" in msg) else "cannot_connect"
-                )
-            except Exception:
-                _LOGGER.exception("Unexpected error verifying local connection")
-                errors["base"] = "unknown"
+            if self._host_in_use(host):
+                errors["base"] = "already_configured"
             else:
-                await self.async_set_unique_id(f"local:{host}")
-                self._abort_if_unique_id_configured()
-                data: dict[str, Any] = {
-                    CONF_AUTH_METHOD: AUTH_LOCAL,
-                    CONF_HOST: host,
-                    CONF_PASSWORD: password,
-                }
                 try:
-                    from homeassistant.components.zeroconf import async_get_instance
-                    zc = await async_get_instance(self.hass)
-                    site_id = await self.hass.async_add_executor_job(
-                        _mdns_site_id_sync, zc, host
-                    )
+                    sock = await connect(Options(local_ip=host, password=password))
+                    await sock.close()
+                except ConnectError as err:
+                    _LOGGER.debug("Local connect failed: %s", err)
+                    errors["base"] = _connect_error_key(str(err))
                 except Exception:
-                    site_id = None
-                if site_id is None:
-                    try:
-                        site_id = await get_device_site_id(host, password=password)
-                    except SolarAssistantError as err:
-                        _LOGGER.debug("Failed to get site_id over REST: %s", err)
-                if site_id is not None:
-                    data[CONF_SITE_ID] = site_id
-                return self.async_create_entry(
-                    title=f"SolarAssistant ({host})",
-                    data=data,
-                )
+                    _LOGGER.exception("Unexpected error verifying local connection")
+                    errors["base"] = "unknown"
+                else:
+                    await self.async_set_unique_id(f"local:{host}")
+                    self._abort_if_unique_id_configured()
+                    data: dict[str, Any] = {
+                        CONF_AUTH_METHOD: AUTH_LOCAL,
+                        CONF_HOST: host,
+                        CONF_PASSWORD: password,
+                    }
+                    site_id = await self._discover_site_id(host, password)
+                    if site_id is not None:
+                        data[CONF_SITE_ID] = site_id
+                    return self.async_create_entry(
+                        title=f"SolarAssistant ({host})",
+                        data=data,
+                    )
 
         default_host = (
             DEFAULT_LOCAL_HOST
@@ -143,6 +138,68 @@ class SolarAssistantConfigFlow(ConfigFlow, domain=DOMAIN):
             }
         )
         return self.async_show_form(step_id="local", data_schema=schema, errors=errors)
+
+    # -- Reconfigure an existing local entry --
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Change the host/port or web password of an existing local entry.
+
+        The entry's unique_id is deliberately left alone: entity and device
+        unique ids are derived from it, so changing it would orphan every
+        entity. Only the title (which names the unit device) follows the host.
+        """
+        entry = self._get_reconfigure_entry()
+        d = entry.data
+        if d.get(CONF_AUTH_METHOD, AUTH_LOCAL) != AUTH_LOCAL:
+            return self.async_abort(reason="reconfigure_not_supported")
+
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            host = user_input[CONF_HOST].strip().rstrip("/")
+            # Blank means "keep the stored password" (issue #36).
+            password = user_input.get(CONF_PASSWORD) or d[CONF_PASSWORD]
+            if self._host_in_use(host, exclude_entry_id=entry.entry_id):
+                errors["base"] = "already_configured"
+            else:
+                try:
+                    sock = await connect(Options(local_ip=host, password=password))
+                    await sock.close()
+                except ConnectError as err:
+                    _LOGGER.debug("Reconfigure connect failed: %s", err)
+                    errors["base"] = _connect_error_key(str(err))
+                except Exception:
+                    _LOGGER.exception("Unexpected error verifying reconfiguration")
+                    errors["base"] = "unknown"
+                else:
+                    data = {**d, CONF_HOST: host, CONF_PASSWORD: password}
+                    if host != d.get(CONF_HOST):
+                        # The stored site_id identifies the old unit and would
+                        # let mDNS recovery point us back at it. Drop it and
+                        # let the coordinator back-fill the new unit's id.
+                        data.pop(CONF_SITE_ID, None)
+                        site_id = await self._discover_site_id(host, password)
+                        if site_id is not None:
+                            data[CONF_SITE_ID] = site_id
+                    return self.async_update_reload_and_abort(
+                        entry,
+                        title=f"SolarAssistant ({host})",
+                        data=data,
+                    )
+
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_HOST,
+                    default=user_input[CONF_HOST] if user_input else d.get(CONF_HOST, ""),
+                ): str,
+                vol.Optional(CONF_PASSWORD): str,
+            }
+        )
+        return self.async_show_form(
+            step_id="reconfigure", data_schema=schema, errors=errors
+        )
 
     # -- Path B: cloud API key --
 
@@ -281,6 +338,37 @@ class SolarAssistantConfigFlow(ConfigFlow, domain=DOMAIN):
             selector.SelectOptionDict(value=value, label=label)
             for value, label in sorted(choices.items(), key=lambda kv: kv[1].lower())
         ]
+
+    def _host_in_use(self, host: str, exclude_entry_id: str | None = None) -> bool:
+        """Whether another entry already points at this host.
+
+        Needed because reconfigure keeps the entry's unique_id, so the
+        provisioning-time unique_id duplicate check no longer covers hosts.
+        """
+        wanted = host.lower()
+        return any(
+            e.entry_id != exclude_entry_id
+            and e.data.get(CONF_AUTH_METHOD, AUTH_LOCAL) == AUTH_LOCAL
+            and (e.data.get(CONF_HOST) or "").lower() == wanted
+            for e in self.hass.config_entries.async_entries(DOMAIN)
+        )
+
+    async def _discover_site_id(self, host: str, password: str) -> int | None:
+        """Best-effort site_id lookup via mDNS, falling back to the REST API."""
+        try:
+            from homeassistant.components.zeroconf import async_get_instance
+            zc = await async_get_instance(self.hass)
+            site_id = await self.hass.async_add_executor_job(
+                _mdns_site_id_sync, zc, host
+            )
+        except Exception:
+            site_id = None
+        if site_id is None:
+            try:
+                site_id = await get_device_site_id(host, password=password)
+            except SolarAssistantError as err:
+                _LOGGER.debug("Failed to get site_id over REST: %s", err)
+        return site_id
 
     async def _create_cloud_entry(self, site_id: int) -> ConfigFlowResult | str:
         """Authorize a site and create its entry; return the result or an error key."""
