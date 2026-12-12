@@ -60,7 +60,13 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
     """
     if entry.options.get(CONF_ENABLED_TOPICS) is not None:
         registry = er.async_get(hass)
-        coordinator: SolarAssistantCoordinator = hass.data[DOMAIN][entry.entry_id]
+        # Defensive: the listener is removed on unload, but keep this from
+        # raising if an entry update races an unload (e.g. reconfigure).
+        coordinator: SolarAssistantCoordinator | None = hass.data.get(DOMAIN, {}).get(
+            entry.entry_id
+        )
+        if coordinator is None:
+            return
         prefix = f"{entry.unique_id}_"
         for ent in list(er.async_entries_for_config_entry(registry, entry.entry_id)):
             if ent.domain != "sensor" or not ent.unique_id.startswith(prefix):
