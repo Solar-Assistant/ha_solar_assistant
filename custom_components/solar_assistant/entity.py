@@ -21,15 +21,20 @@ def unit_device_info(entry: ConfigEntry, sw_version: str | None = None) -> Devic
     ``entry.unique_id`` (see :class:`SolarAssistantMetricEntity` for why, not
     ``entry_id``). ``sw_version`` mirrors the unit's MQTT-discovery ``sw`` field.
     """
-    info = DeviceInfo(
+    # Pass sw_version to the constructor rather than setting info["sw_version"]
+    # afterwards: DeviceInfo is a dataclass since Home Assistant 2026.12 and setting
+    # it by key is deprecated (stops working in 2027.12). Leave it out entirely when
+    # unknown, so callers without a version don't clear the one already registered.
+    optional: dict[str, Any] = {}
+    if sw_version:
+        optional["sw_version"] = sw_version
+    return DeviceInfo(
         identifiers={(DOMAIN, f"{entry.unique_id}_unit")},
         name=entry.title,
         manufacturer="SolarAssistant",
         entry_type=DeviceEntryType.SERVICE,
+        **optional,
     )
-    if sw_version:
-        info["sw_version"] = sw_version
-    return info
 
 
 def device_label_and_id(defn: dict[str, Any]) -> tuple[str, str]:
